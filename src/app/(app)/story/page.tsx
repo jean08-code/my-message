@@ -1,11 +1,10 @@
-
 "use client";
 
 import { useState, useEffect, ChangeEvent } from 'react';
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { Camera, PlusCircle, AlertTriangle, X } from "lucide-react";
+import { Camera, PlusCircle, AlertTriangle, X, Video, Music } from "lucide-react";
 import { useAuth } from '@/contexts/auth-context';
 import { db, storage, isFirebaseConfigured } from '@/lib/firebase';
 import { collection, addDoc, serverTimestamp, query, where, onSnapshot, orderBy, Timestamp } from 'firebase/firestore';
@@ -17,6 +16,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import Image from 'next/image';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogClose } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/skeleton';
+import { compressImage } from '@/lib/utils';
 
 interface GroupedStory {
   userId: string;
@@ -24,6 +24,58 @@ interface GroupedStory {
   userPhotoURL: string | null;
   stories: Story[];
 }
+
+const StoryMediaViewer = ({ story }: { story: Story }) => {
+    const mediaType = story.mediaType || '';
+
+    if (mediaType.startsWith('image/')) {
+        return (
+            <Image
+                src={story.mediaUrl}
+                alt="Story"
+                fill
+                className="object-contain"
+            />
+        );
+    }
+
+    if (mediaType.startsWith('video/')) {
+        return (
+            <video
+                src={story.mediaUrl}
+                controls
+                autoPlay
+                className="w-full h-full object-contain"
+            >
+                Your browser does not support the video tag.
+            </video>
+        );
+    }
+    
+    if (mediaType.startsWith('audio/')) {
+        return (
+            <div className="w-full h-full flex flex-col items-center justify-center bg-muted/50 p-4">
+                <Music className="w-24 h-24 text-primary mb-4" />
+                 <p className="text-foreground font-semibold mb-2">Voice Note</p>
+                <audio
+                    src={story.mediaUrl}
+                    controls
+                    autoPlay
+                    className="w-full max-w-sm"
+                >
+                    Your browser does not support the audio element.
+                </audio>
+            </div>
+        );
+    }
+
+    return (
+        <div className="flex items-center justify-center h-full bg-muted">
+            <p className="text-muted-foreground">Unsupported media type</p>
+        </div>
+    );
+};
+
 
 export default function StoryPage() {
   const { user, loading: authLoading } = useAuth();
@@ -36,17 +88,18 @@ export default function StoryPage() {
   const [currentStoryIndex, setCurrentStoryIndex] = useState(0);
 
   useEffect(() => {
-    if (!isFirebaseConfigured) {
-      setIsLoadingStories(false);
+    if (authLoading || !isFirebaseConfigured || !user) {
+      setIsLoadingStories(true);
+      if (!isFirebaseConfigured || !user) {
+        setStories([]);
+        setIsLoadingStories(false);
+      }
       return;
     }
 
-    const now = new Date();
-    const twentyFourHoursAgo = new Date(now.getTime() - 24 * 60 * 60 * 1000);
     const storiesColRef = collection(db, 'stories');
-    
-    // Query for stories created in the last 24 hours
-    const q = query(storiesColRef, where('timestamp', '>', Timestamp.fromDate(twentyFourHoursAgo)), orderBy('timestamp', 'desc'));
+    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    const q = query(storiesColRef, where("timestamp", ">", twentyFourHoursAgo), orderBy('timestamp', 'desc'));
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const fetchedStories: Story[] = [];
@@ -55,11 +108,10 @@ export default function StoryPage() {
         fetchedStories.push({
           id: doc.id,
           ...data,
-          timestamp: (data.timestamp as Timestamp)?.toMillis() || Date.now()
+          timestamp: (data.timestamp as Timestamp)?.toMillis() || 0
         } as Story);
       });
 
-      // Group stories by user
       const grouped = fetchedStories.reduce((acc, story) => {
         let group = acc.find(g => g.userId === story.userId);
         if (!group) {
@@ -72,7 +124,6 @@ export default function StoryPage() {
           acc.push(group);
         }
         group.stories.push(story);
-        // Sort stories within the group by timestamp
         group.stories.sort((a, b) => a.timestamp - b.timestamp);
         return acc;
       }, [] as GroupedStory[]);
@@ -82,52 +133,74 @@ export default function StoryPage() {
     }, (error) => {
       console.error("Error fetching stories: ", error);
       setIsLoadingStories(false);
-      toast({ title: "Error", description: "Could not fetch stories.", variant: "destructive" });
+      if (error.code !== 'permission-denied') {
+        toast({ title: "Error", description: "Could not fetch stories.", variant: "destructive" });
+      }
     });
 
     return () => unsubscribe();
-  }, [toast]);
+  }, [user, authLoading, toast]);
 
   const handleFileChange = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file || !user) return;
-    if (!file.type.startsWith('image/')) {
-        toast({ title: "Invalid File", description: "Only image files can be uploaded as stories.", variant: "destructive" });
+    
+    const isImage = file.type.startsWith('image/');
+    if (!isImage && !file.type.startsWith('video/') && !file.type.startsWith('audio/')) {
+        toast({ title: "Invalid File", description: "Only image, video, or audio files can be uploaded as stories.", variant: "destructive" });
         return;
     }
 
     setUploading(true);
     setUploadProgress(0);
+    
+    const toastId = toast({
+        title: "Preparing upload...",
+        description: isImage ? `Compressing ${file.name}...` : `Preparing ${file.name}...`,
+      }).id;
 
-    const storageRef = ref(storage, `stories/${user.uid}/${Date.now()}_${file.name}`);
-    const uploadTask = uploadBytesResumable(storageRef, file);
+    try {
+        const fileToUpload = isImage ? await compressImage(file) : file;
 
-    uploadTask.on('state_changed',
-      (snapshot) => {
-        const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-        setUploadProgress(progress);
-      },
-      (error) => {
-        console.error("Upload failed:", error);
-        toast({ title: "Upload Failed", description: "Your story could not be uploaded.", variant: "destructive" });
+        const storageRef = ref(storage, `stories/${user.uid}/${Date.now()}_${file.name}`);
+        const uploadTask = uploadBytesResumable(storageRef, fileToUpload);
+
+        uploadTask.on('state_changed',
+          (snapshot) => {
+            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
+            setUploadProgress(progress);
+             toast({
+              id: toastId,
+              title: "Uploading Story...",
+              description: `Sending ${file.name} - ${Math.round(progress)}%`,
+            });
+          },
+          (error) => {
+            console.error("Upload failed:", error);
+            toast({ id: toastId, title: "Upload Failed", description: "Your story could not be uploaded.", variant: "destructive" });
+            setUploading(false);
+          },
+          async () => {
+            const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
+            
+            await addDoc(collection(db, 'stories'), {
+              userId: user.uid,
+              userDisplayName: user.displayName,
+              userPhotoURL: user.photoURL,
+              mediaUrl: downloadURL,
+              mediaType: file.type,
+              timestamp: serverTimestamp(),
+            });
+
+            toast({ id: toastId, title: "Story Uploaded!", description: "Your story is now live for 24 hours." });
+            setUploading(false);
+          }
+        );
+    } catch (error) {
+        console.error("File processing failed:", error);
+        toast({ id: toastId, title: "Upload Failed", description: "There was an issue processing your file.", variant: "destructive" });
         setUploading(false);
-      },
-      async () => {
-        const downloadURL = await getDownloadURL(uploadTask.snapshot.ref);
-        
-        await addDoc(collection(db, 'stories'), {
-          userId: user.uid,
-          userDisplayName: user.displayName,
-          userPhotoURL: user.photoURL,
-          mediaUrl: downloadURL,
-          mediaType: file.type,
-          timestamp: serverTimestamp(),
-        });
-
-        toast({ title: "Story Uploaded!", description: "Your story is now live for 24 hours." });
-        setUploading(false);
-      }
-    );
+    }
   };
   
   const openStoryViewer = (storyGroup: GroupedStory) => {
@@ -144,7 +217,7 @@ export default function StoryPage() {
         if (currentStoryIndex < selectedStoryGroup.stories.length - 1) {
             setCurrentStoryIndex(prev => prev + 1);
         } else {
-            closeStoryViewer(); // Close if it's the last story
+            closeStoryViewer();
         }
     }
   }
@@ -172,14 +245,14 @@ export default function StoryPage() {
               Add Story
            </label>
         </Button>
-         <Input type="file" className="hidden" id="story-upload" onChange={handleFileChange} accept="image/*" disabled={uploading || authLoading || !user} />
+         <Input type="file" className="hidden" id="story-upload" onChange={handleFileChange} accept="image/*,video/*,audio/*" disabled={uploading || authLoading || !user} />
       </div>
 
        {uploading && (
         <Card className="mb-8 border-primary/50">
           <CardHeader>
             <CardTitle>Uploading Your Story...</CardTitle>
-            <CardDescription>Please wait while we process your image.</CardDescription>
+            <CardDescription>Please wait while we process your file.</CardDescription>
           </CardHeader>
           <CardContent>
             <Progress value={uploadProgress} className="w-full" />
@@ -206,7 +279,7 @@ export default function StoryPage() {
 
       <div>
         <h2 className="text-lg md:text-xl font-semibold mb-4">Recent Stories</h2>
-        {isLoadingStories ? (
+        {isLoadingStories || authLoading ? (
             <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-6 lg:grid-cols-8 gap-4">
                 {Array.from({length: 4}).map((_, i) => <Skeleton key={i} className="w-16 h-24 rounded-lg"/>)}
             </div>
@@ -224,6 +297,12 @@ export default function StoryPage() {
               </div>
             ))}
           </div>
+        ) : !user && isFirebaseConfigured ? (
+          <Card className="flex flex-col items-center justify-center p-8 border-dashed">
+                <AlertTriangle className="h-12 w-12 text-muted-foreground mb-4" />
+                <p className="text-muted-foreground">Please log in to view stories.</p>
+                <p className="text-sm text-muted-foreground">Stories from other users will appear here.</p>
+            </Card>
         ) : (
             <Card className="flex flex-col items-center justify-center p-8 border-dashed">
                 <Camera className="h-12 w-12 text-muted-foreground mb-4" />
@@ -255,18 +334,20 @@ export default function StoryPage() {
                              <AvatarFallback>{selectedStoryGroup.userDisplayName?.substring(0,1) || 'U'}</AvatarFallback>
                         </Avatar>
                         <div>
-                            <DialogTitle className="text-white text-sm font-semibold">{selectedStoryGroup.userDisplayName}</DialogTitle>
-                             <p className="text-xs text-neutral-300">{new Date(selectedStoryGroup.stories[currentStoryIndex].timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
+                            <div className="flex items-center gap-2">
+                                <DialogTitle className="text-white text-sm font-semibold">{selectedStoryGroup.userDisplayName}</DialogTitle>
+                                <p className="text-xs text-neutral-300">{new Date(selectedStoryGroup.stories[currentStoryIndex].timestamp).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</p>
+                            </div>
+                            {selectedStoryGroup.stories[currentStoryIndex].mediaType?.startsWith('video') && <Video className="h-3 w-3 text-white/80 inline-block mr-1" />}
+                            {selectedStoryGroup.stories[currentStoryIndex].mediaType?.startsWith('audio') && <Music className="h-3 w-3 text-white/80 inline-block mr-1" />}
+                            <span className="text-xs text-white/80 capitalize">
+                                {selectedStoryGroup.stories[currentStoryIndex].mediaType?.split('/')[0] ?? 'Story'}
+                            </span>
                         </div>
                     </div>
                 </DialogHeader>
                 <div className="relative w-full h-full">
-                  <Image 
-                      src={selectedStoryGroup.stories[currentStoryIndex].mediaUrl}
-                      alt="Story"
-                      fill
-                      objectFit="contain"
-                  />
+                  <StoryMediaViewer story={selectedStoryGroup.stories[currentStoryIndex]} />
                 </div>
                  <div className="absolute inset-0 flex justify-between items-center z-10">
                     <button onClick={goToPreviousStory} className="h-full w-1/3" aria-label="Previous Story" />

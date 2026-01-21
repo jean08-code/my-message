@@ -5,7 +5,7 @@ import React, { useState, useEffect } from 'react';
 import Link from "next/link";
 import { useAuth } from "@/contexts/auth-context";
 import { db, isFirebaseConfigured } from '@/lib/firebase';
-import { collection, query, onSnapshot, orderBy } from 'firebase/firestore';
+import { collection, query, onSnapshot, orderBy, where } from 'firebase/firestore';
 import type { User, UserStatus } from '@/lib/types';
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Input } from "../ui/input";
@@ -17,46 +17,49 @@ import { usePathname } from 'next/navigation';
 import { PresenceIndicator } from './presence-indicator';
 
 export function ChatList() {
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, loading: authLoading } = useAuth();
   const pathname = usePathname();
   const [searchTerm, setSearchTerm] = useState("");
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!isFirebaseConfigured) {
-      setLoading(false);
-      setUsers([{
-          uid: 'mock_user_1',
-          displayName: 'Jane Doe',
-          email: 'jane@example.com',
-          status: 'online'
-      }, {
-          uid: 'mock_user_2',
-          displayName: 'John Smith',
-          email: 'john@example.com',
-          status: 'offline'
-      }]);
+    if (authLoading || !isFirebaseConfigured) {
+      if (!isFirebaseConfigured) {
+        setLoading(false);
+        setUsers([{
+            uid: 'mock_user_1',
+            displayName: 'Jane Doe',
+            email: 'jane@example.com',
+            status: 'online'
+        }, {
+            uid: 'mock_user_2',
+            displayName: 'John Smith',
+            email: 'john@example.com',
+            status: 'offline'
+        }]);
+      }
       return;
     }
     
     if (!currentUser) {
+        setUsers([]);
         setLoading(false);
         return;
     }
 
     const usersColRef = collection(db, 'users');
-    const q = query(usersColRef, orderBy('displayName', 'asc'));
+    // Query all users except the current one.
+    const q = query(usersColRef, where("uid", "!=", currentUser.uid));
+
 
     const unsubscribe = onSnapshot(q, (querySnapshot) => {
       const fetchedUsers: User[] = [];
       querySnapshot.forEach((doc) => {
-        if (doc.id !== currentUser.uid) {
-           fetchedUsers.push({
-            uid: doc.id,
-            ...doc.data()
-          } as User);
-        }
+        fetchedUsers.push({
+          uid: doc.id,
+          ...doc.data()
+        } as User);
       });
       setUsers(fetchedUsers);
       setLoading(false);
@@ -66,7 +69,7 @@ export function ChatList() {
     });
 
     return () => unsubscribe();
-  }, [currentUser]);
+  }, [currentUser, authLoading]);
 
   const filteredUsers = users.filter(user =>
     user.displayName?.toLowerCase().includes(searchTerm.toLowerCase())
@@ -95,7 +98,7 @@ export function ChatList() {
         <nav className="flex flex-col gap-1 p-2">
             <h3 className="px-2 pt-2 pb-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider">Users</h3>
 
-            {loading ? (
+            {(loading || authLoading) ? (
                 Array.from({ length: 4 }).map((_, i) => (
                     <div key={i} className="flex items-center gap-3 rounded-md p-2">
                         <Skeleton className="h-9 w-9 rounded-full" />

@@ -1,0 +1,11 @@
+# See https://www.robotstxt.org/robotstxt.html for syntax and directives
+User-agent: *
+Allow: /
+Disallow: /admin/
+Disallow: /chat/
+Disallow: /files/
+Disallow: /settings/
+Disallow: /story/
+
+# Point to the sitemap
+Sitemap: https://www.your-domain.com/sitemap.xml

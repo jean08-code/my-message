@@ -3,15 +3,6 @@ import type {NextConfig} from 'next';
 
 const nextConfig: NextConfig = {
   /* config options here */
-  async redirects() {
-    return [
-      {
-        source: '/',
-        destination: '/chat',
-        permanent: true,
-      },
-    ]
-  },
   typescript: {
     // This will prevent TypeScript errors from failing the build.
     ignoreBuildErrors: true,
@@ -28,9 +19,25 @@ const nextConfig: NextConfig = {
         port: '',
         pathname: '/**',
       },
+      {
+        protocol: 'https',
+        hostname: 'firebasestorage.googleapis.com',
+        port: '',
+        pathname: '/**',
+      },
+      {
+        protocol: 'https',
+        hostname: 'picsum.photos',
+        port: '',
+        pathname: '/**',
+      },
     ],
   },
   transpilePackages: ['@radix-ui/react-dialog'],
+  webpack: (config) => {
+    config.externals.push('handlebars');
+    return config;
+  },
 };
 
 export default nextConfig;
